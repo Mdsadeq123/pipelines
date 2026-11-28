@@ -186,4 +186,4 @@ jobs:
 
       - name: Verify Deployment
         run: |
-          sudodocker compose ps
+          sudo docker compose ps
