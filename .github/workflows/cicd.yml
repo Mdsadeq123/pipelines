@@ -181,9 +181,9 @@ jobs:
 
       - name: Deploy Using Docker Compose
         run: |
-          docker compose down
-          docker compose up -d --remove-orphans
+          sudo docker compose down
+          sudo docker compose up -d --remove-orphans
 
       - name: Verify Deployment
         run: |
-          docker compose ps
+          sudodocker compose ps
