@@ -50,6 +50,7 @@ HTTP ──► TaskController ──► TaskService ──► TaskRepository ─
 │   ├── nginx.conf                Serves the build and proxies /api to the backend
 │   └── Dockerfile
 ├── compose.yaml                  PostgreSQL + backend + frontend
+├── compose.prod.yaml             Pull-based production stack for EC2
 └── .github/workflows/ci.yml      Backend tests + frontend lint/build
 ```
 
@@ -156,12 +157,19 @@ cd frontend && npm run lint && npm run build
 
 Tests run with the `test` profile (`src/test/resources/application-test.properties`), which swaps PostgreSQL for in-memory H2 in PostgreSQL compatibility mode.
 
-## Continuous integration
+## CI/CD
 
-`.github/workflows/ci.yml` runs on every push to `main` and on pull requests, with two parallel jobs:
+`.github/workflows/ci.yml` runs backend tests and frontend lint/build on pull requests to `main` and pushes to `main`. A Docker Compose smoke test then starts the local stack and checks that the API and frontend respond.
 
-- **backend**: JDK 21 → `./mvnw -B test`
-- **frontend**: Node 22 → `npm ci` → `npm run lint` → `npm run build`
+On successful pushes to `main`, the workflow publishes commit-SHA-tagged and `latest` backend and frontend images to Docker Hub, then deploys the commit-SHA images using the EC2 self-hosted runner. Only the deploy job runs on EC2; validation and image builds run on GitHub-hosted runners.
+
+### CI/CD setup requirements
+
+- Add the GitHub Actions secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (Docker Hub push access), and `DOCKERHUB_READ_TOKEN` (read-only pull access).
+- Register the EC2 GitHub Actions runner with the labels `self-hosted`, `linux`, and `ec2-deploy`. Install Docker, the Docker Compose plugin, and `curl` for the runner user.
+- Create `/opt/task-manager/production.env` on EC2 with `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Keep this file out of Git and restrict its permissions.
+- Allow inbound web traffic to EC2 on port 80 (and configure HTTPS separately if needed). Do not expose PostgreSQL publicly.
+- `compose.prod.yaml` pulls the published images and preserves the PostgreSQL volume across deployments. Do not use `docker compose down -v` on production.
 
 ## Possible next steps
 
