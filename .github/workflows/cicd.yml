@@ -176,8 +176,8 @@ jobs:
 
       - name: Pull Latest Images
         run: |
-          docker pull ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:latest
-          docker pull ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-frontend:latest
+         sudo docker pull ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:latest
+         sudo docker pull ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-frontend:latest
 
       - name: Deploy Using Docker Compose
         run: |
