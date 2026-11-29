@@ -1,186 +1,234 @@
-name: Task Manager CI/CD Pipeline
-
-# -----------------------------------------
-# TRIGGERS
-# -----------------------------------------
+name: Task Manager CI/CD
 
 on:
   push:
-    branches:
-      - main
-
+    branches: [main]
   pull_request:
-    branches:
-      - main
-
+    branches: [main]
   workflow_dispatch:
 
-# -----------------------------------------
-# GLOBAL ENVIRONMENT VARIABLES
-# -----------------------------------------
+permissions:
+  contents: read
 
-env:
-  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-
-# -----------------------------------------
-# JOBS
-# -----------------------------------------
+concurrency:
+  group: task-manager-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-
-  # =======================================
-  # JOB 1: FRONTEND CI
-  # =======================================
-
-  frontend:
-    name: Frontend CI
-
-    runs-on: ubuntu-latest
-
-    steps:
-
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Run Lint
-        working-directory: frontend
-        run: npm run lint
-
-      - name: Build Frontend
-        working-directory: frontend
-        run: npm run build
-
-
-  # =======================================
-  # JOB 2: BACKEND CI
-  # =======================================
-
   backend:
-    name: Backend CI
-
+    name: Backend tests
     runs-on: ubuntu-latest
-
+    defaults:
+      run:
+        working-directory: backend
     steps:
-
-      - name: Checkout Repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 21
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: "21"
           cache: maven
-          cache-dependency-path: backend/pom.xml
 
-      - name: Give Maven Execute Permission
-        working-directory: backend
-        run: chmod +x mvnw
+      - name: Make Maven wrapper executable
+        run: chmod +x ./mvnw
 
-      - name: Validate Maven Project
-        working-directory: backend
-        run: ./mvnw -B validate
-
-      - name: Run Backend Tests
-        working-directory: backend
+      - name: Run backend tests
         run: ./mvnw -B test
 
-      - name: Package Backend
-        working-directory: backend
-        run: ./mvnw -B package -DskipTests
-
-
-  # =======================================
-  # JOB 3: DOCKER BUILD AND PUSH
-  # =======================================
-
-  docker:
-    name: Docker Build and Push
-
+  frontend:
+    name: Frontend checks
     runs-on: ubuntu-latest
-
-    needs:
-      - frontend
-      - backend
-
-    # Do not publish images for pull requests
-    if: github.event_name != 'pull_request'
-
+    defaults:
+      run:
+        working-directory: frontend
     steps:
-
-      - name: Checkout Repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Login to Docker Hub
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+  container-build:
+    name: Validate Docker images
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: false
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: false
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+  publish-images:
+    name: Publish images to Docker Hub
+    runs-on: ubuntu-latest
+    needs: container-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build and Push Backend Image
+      - name: Build and publish backend image
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:latest
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
 
-      - name: Build and Push Frontend Image
+      - name: Build and publish frontend image
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-frontend:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-frontend:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-frontend:latest
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
 
-
-  # =======================================
-  # JOB 4: DEPLOYMENT
-  # =======================================
-
-  deploy:
-    name: Deploy Application
-
-    runs-on: self-hosted
-
-    needs: docker
-
-    if: github.event_name != 'pull_request'
-
+  image-smoke-test:
+    name: Smoke-test published images
+    runs-on: ubuntu-latest
+    needs: publish-images
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      IMAGE_TAG: ${{ github.sha }}
+      POSTGRES_DB: tasks
+      POSTGRES_USER: tasks
+      POSTGRES_PASSWORD: ci-smoke-test-only
     steps:
-
-      - name: Checkout Repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Login to Docker Hub (root)
-        run: echo "${{ secrets.DOCKERHUB_TOKEN }}" | sudo docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
 
-      - name: Pull Latest Images
+      - name: Pull and start published images
         run: |
-          sudo docker pull ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:latest
-          sudo docker pull ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-frontend:latest
+          docker compose --file compose.prod.yaml pull
+          docker compose --file compose.prod.yaml up -d
 
-      - name: Deploy Using Docker Compose
+      - name: Check frontend and API
+        shell: bash
         run: |
-          sudo docker compose down
-          sudo docker compose up -d --remove-orphans
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:3000/ >/dev/null &&
+               curl --fail --silent http://localhost:3000/api/tasks >/dev/null; then
+              echo "Frontend and API are responding."
+              exit 0
+            fi
+            sleep 2
+          done
 
-      - name: Verify Deployment
+          echo "Smoke test failed."
+          docker compose --file compose.prod.yaml logs
+          exit 1
+
+      - name: Stop smoke-test stack
+        if: always()
+        run: docker compose --file compose.prod.yaml down --volumes --remove-orphans
+
+  deploy:
+    name: Deploy to EC2
+    runs-on: [self-hosted, linux, ec2-deploy]
+    needs: image-smoke-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    timeout-minutes: 20
+    environment:
+      name: production
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - name: Check out deployment configuration
+        uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
+
+      - name: Pull and start production services
         run: |
-          sudo docker compose ps
+          docker compose \
+            --env-file /opt/task-manager/production.env \
+            --file compose.prod.yaml \
+            pull
+
+          docker compose \
+            --env-file /opt/task-manager/production.env \
+            --file compose.prod.yaml \
+            up -d --remove-orphans
+
+      - name: Verify deployment
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:3000/ >/dev/null &&
+               curl --fail --silent http://localhost:3000/api/tasks >/dev/null; then
+              echo "Deployment is responding."
+              exit 0
+            fi
+            sleep 5
+          done
+
+          echo "Deployment verification failed."
+          exit 1
+
+      - name: Show deployment logs on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          docker compose \
+            --env-file /opt/task-manager/production.env \
+            --file compose.prod.yaml \
+            logs --tail=100
